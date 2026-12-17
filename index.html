@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GBC Whisper</title>
+<style>
+  :root{--bg:#f3f1fa;--card:#fff;--ink:#1d1a2b;--mute:#6d6883;--accent:#5b3fd1;--me:#5b3fd1;--meink:#fff;--them:#e6e2f5;--line:#dcd8ec}
+  @media (prefers-color-scheme:dark){:root{--bg:#14121f;--card:#1e1b2e;--ink:#eceaf6;--mute:#9a95b3;--accent:#9b86f5;--me:#7a62e8;--meink:#fff;--them:#2b2742;--line:#332f4d}}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink);font-family:"Hind Siliguri","Noto Sans Bengali",system-ui,sans-serif;display:flex;flex-direction:column}
+  header{padding:14px 18px;border-bottom:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:space-between}
+  h1{font-size:20px;margin:0;letter-spacing:.5px}
+  #status{font-size:13px;color:var(--mute)}
+  main{flex:1;display:flex;flex-direction:column;min-height:0;max-width:720px;width:100%;margin:0 auto}
+  #home{margin:auto;padding:24px;text-align:center}
+  #home h2{font-size:26px;margin:0 0 8px}
+  #home p{color:var(--mute);margin:0 0 22px;line-height:1.6}
+  button{font:inherit;border:0;border-radius:10px;padding:12px 22px;cursor:pointer;background:var(--accent);color:#fff}
+  button.ghost{background:transparent;color:var(--mute);border:1px solid var(--line);padding:6px 12px;font-size:13px}
+  button:disabled{opacity:.5;cursor:default}
+  :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  #chat{display:none;flex:1;flex-direction:column;min-height:0}
+  #bar{display:flex;gap:8px;padding:8px 14px;justify-content:flex-end}
+  #msgs{flex:1;overflow-y:auto;padding:8px 14px;display:flex;flex-direction:column;gap:6px}
+  .m{max-width:78%;padding:9px 13px;border-radius:14px;line-height:1.45;word-wrap:break-word;white-space:pre-wrap}
+  .m.me{align-self:flex-end;background:var(--me);color:var(--meink);border-bottom-right-radius:4px}
+  .m.them{align-self:flex-start;background:var(--them);border-bottom-left-radius:4px}
+  .sys{align-self:center;font-size:13px;color:var(--mute);padding:6px}
+  form{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--card)}
+  input{flex:1;font:inherit;padding:11px 13px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+  footer{font-size:12px;color:var(--mute);text-align:center;padding:8px 12px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header><h1>GBC Whisper</h1><span id="status">সংযোগ হচ্ছে…</span></header>
+<main>
+  <section id="home">
+    <h2>নাম না জানিয়ে কথা বলো</h2>
+    <p>বোতাম চাপলে একজন অপরিচিতের সাথে যুক্ত হবে। দুজনেই চলে গেলে সব মেসেজ মুছে যাবে।</p>
+    <button id="start" disabled>চ্যাট শুরু করো</button>
+  </section>
+  <section id="chat">
+    <div id="bar"><button class="ghost" id="report">রিপোর্ট</button><button class="ghost" id="leave">চ্যাট ছাড়ো</button></div>
+    <div id="msgs" aria-live="polite"></div>
+    <form id="form"><input id="text" maxlength="500" autocomplete="off" placeholder="মেসেজ লেখো…"><button type="submit">পাঠাও</button></form>
+  </section>
+</main>
+<footer>এটি শিক্ষার্থীদের তৈরি সাইট। Govt. Bangabandhu College কর্তৃপক্ষের সাথে এর কোনো সম্পর্ক নেই।</footer>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import { getDatabase, ref, set, get, push, remove, update, onValue, onChildAdded, onDisconnect, runTransaction, serverTimestamp, off } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBBLjDBFAt7XYn3Xg7ocgW2N3aMeMuwsDA",
+  authDomain: "gbc-whisper.firebaseapp.com",
+  // Realtime Database বানানোর পর এখানে আসল URL বসাও (Firebase console এ Realtime Database পেজের উপরে দেখাবে)
+  databaseURL: "https://gbc-whisper-default-rtdb.firebaseio.com",
+  projectId: "gbc-whisper",
+  storageBucket: "gbc-whisper.firebasestorage.app",
+  messagingSenderId: "98435159319",
+  appId: "1:98435159319:web:41761c61f2c579ab9d5352"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getDatabase(app);
+const $ = id => document.getElementById(id);
+const BAD = ["fuck","bitch"]; // এখানে আরও খারাপ শব্দ যোগ করো
+let me = null, roomId = null, partner = null, lastSent = 0, started = false;
+let unsubs = [];
+
+function setStatus(t){ $("status").textContent = t; }
+function sys(t){ const d=document.createElement("div"); d.className="sys"; d.textContent=t; $("msgs").appendChild(d); scroll(); }
+function scroll(){ const m=$("msgs"); m.scrollTop=m.scrollHeight; }
+function clean(t){ let s=t; BAD.forEach(w=>{ s=s.replace(new RegExp(w,"gi"),"***"); }); return s; }
+function show(chat){ $("home").style.display=chat?"none":"block"; $("chat").style.display=chat?"flex":"none"; }
+
+signInAnonymously(auth).then(cred=>{
+  me = cred.user.uid; setStatus("প্রস্তুত"); $("start").disabled=false;
+}).catch(()=>setStatus("সংযোগ হয়নি। পেজ রিফ্রেশ করো।"));
+
+$("start").onclick = async () => {
+  $("start").disabled = true; setStatus("কাউকে খোঁজা হচ্ছে…");
+  const slot = ref(db, "waiting/slot");
+  let matched = null;
+  const res = await runTransaction(slot, cur => {
+    if (cur && cur.uid !== me && Date.now() - cur.ts < 60000) { matched = cur.uid; return null; }
+    return { uid: me, ts: Date.now() };
+  });
+  if (matched) {
+    partner = matched;
+    roomId = [me, partner].sort().join("_");
+    await update(ref(db), { [`rooms/${roomId}/users/${me}`]: true, [`rooms/${roomId}/users/${partner}`]: true });
+    await set(ref(db, `matches/${partner}`), roomId);
+    openRoom();
+  } else {
+    onDisconnect(slot).remove();
+    const mref = ref(db, `matches/${me}`);
+    const h = onValue(mref, snap => {
+      if (!snap.exists()) return;
+      off(mref); onDisconnect(slot).cancel();
+      remove(mref);
+      roomId = snap.val();
+      partner = roomId.split("_").find(x => x !== me);
+      openRoom();
+    });
+    unsubs.push(() => off(mref));
+  }
+};
+
+function openRoom(){
+  started = false; $("msgs").innerHTML = ""; show(true); setStatus("যুক্ত হয়েছে");
+  const myUser = ref(db, `rooms/${roomId}/users/${me}`);
+  set(myUser, true); onDisconnect(myUser).remove();
+  sys("একজন অপরিচিতের সাথে যুক্ত হয়েছ। সালাম দাও!");
+
+  const usersRef = ref(db, `rooms/${roomId}/users`);
+  onValue(usersRef, snap => {
+    const n = snap.exists() ? Object.keys(snap.val()).length : 0;
+    if (n >= 2) started = true;
+    if (started && n < 2) { sys("অপরিচিত চ্যাট ছেড়ে চলে গেছে।"); setStatus("সে চলে গেছে"); $("text").disabled = true; }
+  });
+  const msgsRef = ref(db, `rooms/${roomId}/messages`);
+  onChildAdded(msgsRef, snap => {
+    const v = snap.val(); const d = document.createElement("div");
+    d.className = "m " + (v.u === me ? "me" : "them"); d.textContent = v.t;
+    $("msgs").appendChild(d); scroll();
+  });
+  unsubs.push(() => { off(usersRef); off(msgsRef); });
+}
+
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const t = $("text").value.trim();
+  if (!t || !roomId || Date.now() - lastSent < 800) return;
+  lastSent = Date.now(); $("text").value = "";
+  push(ref(db, `rooms/${roomId}/messages`), { u: me, t: clean(t).slice(0,500), ts: serverTimestamp() });
+};
+
+async function leaveRoom(){
+  unsubs.forEach(f => f()); unsubs = [];
+  if (roomId) {
+    const id = roomId; roomId = null;
+    await remove(ref(db, `rooms/${id}/users/${me}`));
+    const left = await get(ref(db, `rooms/${id}/users`));
+    if (!left.exists()) remove(ref(db, `rooms/${id}`));
+  }
+  remove(ref(db, `matches/${me}`));
+  $("text").disabled = false; show(false); setStatus("প্রস্তুত"); $("start").disabled = false;
+}
+$("leave").onclick = leaveRoom;
+$("report").onclick = () => {
+  if (!roomId) return;
+  push(ref(db, "reports"), { room: roomId, by: me, ts: serverTimestamp() });
+  sys("রিপোর্ট পাঠানো হয়েছে।");
+};
+addEventListener("beforeunload", () => { if (!roomId) remove(ref(db, "waiting/slot")); });
+</script>
+</body>
+      </html>
+      
